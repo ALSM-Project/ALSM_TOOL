@@ -1,0 +1,58 @@
+name: Python Converter CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/**'
+      - 'fix/**'
+      - 'chore/**'
+      - 'refactor/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Build & Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Lint converter
+        run: |
+          python -m pip install ruff==0.11.13
+          ruff check --select E9,F63,F7,F82 py/convert2fe
+      - name: Compile converter
+        run: python -m compileall -q py/convert2fe
+      - name: Run BMS and DSPF unit tests
+        working-directory: py/convert2fe
+        run: python -m unittest discover -v
+      - name: Package verified converter
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          git archive --format=tar.gz --output=converter-source.tar.gz HEAD
+          sha256sum converter-source.tar.gz > converter-source.tar.gz.sha256
+      - name: Upload verified converter artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: alsm-screen-converter-${{ github.sha }}
+          path: |
+            converter-source.tar.gz
+            converter-source.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
