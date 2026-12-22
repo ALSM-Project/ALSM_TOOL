@@ -1,23 +1,10 @@
-"""
-dspf2react
 
-This script converts DSPF (Display File) definitions into React components. 
-It reads DSPF files, extracts information about the display file items, 
-and generates corresponding React component code.
-
-The conversion process includes extracting properties such as position, 
-type, length, name, and title from DSPF item definitions. 
-The extracted information is then used to generate React component code
-for input and output fields.
-
-Author: KhangNV19
-Date: 2024-1-15
-"""
 import argparse
 import os
 import re
 import json
 import codecs
+from html import escape
 
 
 def get_value(search_result):
@@ -186,6 +173,12 @@ def extract_map_items(file_path):
     return map_items
 
 
+def field_access(state, name):
+    if re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]*", name):
+        return f"{state}.{name}"
+    return f"{state}[{json.dumps(name)}]"
+
+
 def convert_dspf_item(define_data):
     """
     Converts DSPF item properties to React component code.
@@ -218,15 +211,15 @@ def convert_dspf_item(define_data):
         )
         # receivedData.{define_data.get('name').lower()
         initial = (
-            f'value={{formData.{define_data.get("name").lower()} }}'
+            f'value={{{field_access("formData", define_data["name"].lower())} }}'
             if ("name" in define_data and define_data["name"])
             else ""
         )
         initial_output = (
-            f"{{receivedData.{define_data.get('name').lower()} }}"
-            if define_data.get("name")
+            f"{{{field_access('receivedData', define_data['name'].lower())} }}"
+            if define_data.get("name") and define_data.get("type") in {"O", "B"}
             else (
-                f'{define_data["title"]}'
+                escape(define_data["title"], quote=False).replace("{", "&#123;").replace("}", "&#125;")
                 if ("title" in define_data and define_data["title"])
                 else ""
             )
@@ -272,6 +265,7 @@ def get_all_field_name(map_items):
         for item in map_items
         if "name" in item
         and item["name"]
+        and item.get("pos")
         and "type" in item
         and item["type"] in {"I", "B"}
     ]
@@ -299,6 +293,7 @@ def get_all_output_field_name(map_items):
         for item in map_items
         if "name" in item
         and item["name"]
+        and item.get("pos")
         and "type" in item
         and item["type"] in {"O", "B"}
     ]
@@ -320,77 +315,61 @@ def extract_type_data(map_items, file_name):
     - file_name (str): Name of the React component.
 
     Returns:
-    - str: React type data for input and output fields.
+    - tuple: React state and handlers, and flags for named input and output controls.
     """
     input_fields = get_all_field_name(map_items)
+    # B (both) fields render as inputs. Keep their response typing, without
+    # declaring unused output state when the screen has no output controls.
     output_fields = get_all_output_field_name(map_items)
-    react_type_input = ""
-    for item in input_fields:
-        react_type_input += f"{item['name'].lower()}: string,\n"
-    react_type_output = ""
-    for item in output_fields:
-        react_type_output += f"{item['name'].lower()}: string,\n"
+    has_inputs = bool(input_fields)
+    has_outputs = any(item.get("type") == "O" and item.get("name") and item.get("pos") for item in map_items)
 
-    react_type_input_initial = react_type_input.replace(
-        "string,", (item["title"] if item.get("title") else repr("")) + ","
-    )
-    react_type_output_initial = ""
-    for item in output_fields:
-        react_type_output_initial += f"{item['name'].lower()}: { repr(item.get('initial')) if item.get('initial') else repr('')},\n"
+    def declare_fields(type_name, fields, initial_key):
+        keys = {item["name"].lower(): item.get(initial_key) or "" for item in fields}
+        members = "\n".join(
+            f"    {key if re.fullmatch(r'[a-zA-Z_$][a-zA-Z0-9_$]*', key) else json.dumps(key)}: string,"
+            for key in keys
+        )
+        return f"  type {type_name} = {{\n{members}\n  }};\n", json.dumps(keys, ensure_ascii=False)
 
-    handle_data = f"""{""}
-    const [formData, setFormData] = useState<formInput>(
-    {{
-        {react_type_input_initial}
-    }});
-    const [receivedData, setReceivedData] = useState<formOutput>(
-     {{
-        {react_type_output_initial}
-    }});
+    code = []
+    if has_outputs:
+        declaration, initial = declare_fields("formOutput", output_fields, "initial")
+        code.append(declaration)
+        output_state = "receivedData, setReceivedData" if has_inputs else "receivedData"
+        code.append(f"  const [{output_state}] = useState<formOutput>({initial});\n")
+    if has_inputs:
+        declaration, initial = declare_fields("formInput", input_fields, "title")
+        code.append(declaration)
+        response = (
+            "const response = await axios.post<formOutput>(url, formData);\n"
+            "      setReceivedData(response.data);"
+            if has_outputs else "await axios.post(url, formData);"
+        )
+        endpoint = json.dumps(f"/{file_name.capitalize()}")
+        code.append(f"""
+  const [formData, setFormData] = useState<formInput>({initial});
+  const [submitError, setSubmitError] = useState('');
 
-    const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {{
-    setFormData((state) => {{
-        return {{
-        ...state,
-        [event.target.name]: event.target.value,
-        }};
-    }});
-    }};
+  const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {{
+    const {{ name, value }} = event.currentTarget;
+    setFormData(state => ({{ ...state, [name]: value }}));
+  }};
 
-    const handleSubmit = async (event: KeyboardEvent<HTMLInputElement>) => {{
-    if (event.key === 'Enter') {{
-        for (const key in formData) {{
-        if (!formData[key]) {{
-            return;
-        }}
-        }}
-
-        const response = await axios.post(
-        httpConfig.domain + '/{file_name.capitalize()}',
-        formData
-        );
-
-        setReceivedData(_state => response.data);
+  const handleSubmit = async (event: KeyboardEvent<HTMLInputElement>) => {{
+    if (event.key !== 'Enter' || Object.values(formData).some(value => !value)) return;
+    event.preventDefault();
+    setSubmitError('');
+    const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').replace(/\\/$/, '');
+    const url = baseUrl + {endpoint};
+    try {{
+      {response}
+    }} catch {{
+      setSubmitError('The screen request failed. Check the API connection and try again.');
     }}
-    }};
-    """
-
-    react_type_input = ""
-    for item in input_fields:
-        react_type_input += f"{item['name'].lower()}: string,\n"
-    react_type_output = ""
-    for item in output_fields:
-        react_type_output += f"{item['name'].lower()}: string,\n"
-    react_code = f"""
-    type formInput = {{
-        {react_type_input}
-    }}
-
-    type formOutput = {{
-        {react_type_output}
-    }}
-    """
-    return react_code + handle_data
+  }};
+""")
+    return "\n".join(code), has_inputs, has_outputs
 
 
 def convert_react_items(map_items):
@@ -407,7 +386,8 @@ def convert_react_items(map_items):
     for map_item in map_items:
         if "pos" in map_item and map_item["pos"]:
             converted_item = convert_dspf_item(map_item)
-            react_items.append(converted_item)
+            if converted_item is not None:
+                react_items.append(converted_item)
     return react_items
 
 
@@ -422,31 +402,51 @@ def combine_rsx_code(react_items, component_name, component_data):
     Returns:
     - str: Complete React component file code.
     """
-    react_items = "".join(react_items)
-    react_component = f"""
-import {{ type ChangeEvent, useState, type KeyboardEvent }} from 'react';
-import {{ Helmet }} from 'react-helmet';
-import axios from 'axios';
-import httpConfig from '../../config/httpConfig';
-
-import {{ GridItem }} from '../../components/GridSystem';
-import Input from '../../components/Input';
-
-
-export default function {component_name}() {{
-
+    component_data, has_inputs, has_outputs = component_data
+    items = "".join(react_items)
+    react_imports = ["useEffect"]
+    if items:
+        react_imports.append("type ReactNode")
+    if has_inputs or has_outputs:
+        react_imports.append("useState")
+    if has_inputs:
+        react_imports.extend(["type ChangeEvent", "type KeyboardEvent"])
+    has_input_elements = "<Input " in items
+    if has_input_elements:
+        react_imports.append("type ComponentPropsWithoutRef")
+    grid_item = """
+function GridItem({ col, row, children }: { col: number; row: number; children: ReactNode }) {
+  return <div style={{ gridColumnStart: col, gridRowStart: row, whiteSpace: 'pre' }}>{children}</div>;
+}
+""" if items else ""
+    input_component = """
+function Input({ maxLength, ...props }: ComponentPropsWithoutRef<'input'>) {
+  return <input className="rounded-sm border border-slate-400 px-1" style={{ width: `${maxLength ?? 16}ch` }} maxLength={maxLength} {...props} />;
+}
+""" if has_input_elements else ""
+    axios_import = "import axios from 'axios';" if has_inputs else ""
+    submit_error = "{submitError && <p role=\"alert\">{submitError}</p>}" if has_inputs else ""
+    title = json.dumps(component_name, ensure_ascii=False)
+    return f"""import {{ {', '.join(react_imports)} }} from 'react';
+{axios_import}
+{grid_item}{input_component}
+export default function DspfScreen() {{
+  useEffect(() => {{
+    const previousTitle = document.title;
+    document.title = {title};
+    return () => {{ document.title = previousTitle; }};
+  }}, []);
 {component_data}
   return (
-    <>
-    <Helmet>
-        <title>{component_name}</title>
-    </Helmet>
-     {react_items}
-    </>
+    <section className="overflow-x-auto" aria-label={{{title}}}>
+      <div style={{{{ display: 'grid', gridTemplateColumns: 'repeat(80, 0.75rem)', gridAutoColumns: '0.75rem', gridAutoRows: '1.75rem', width: 'max-content' }}}}>
+        {items}
+      </div>
+      {submit_error}
+    </section>
   );
 }}
-    """
-    return react_component
+"""
 
 
 def parse_dspf_2_tsx(dspf_file, tsx_file):
@@ -464,12 +464,7 @@ def parse_dspf_2_tsx(dspf_file, tsx_file):
     try:
         map_items = extract_map_items(dspf_file)
         react_items = convert_react_items(map_items)
-        desired_object = {
-            "name": dspf_file.replace(os.path.abspath(os.path.dirname(dspf_file)), "")
-            .replace(".dspf", "")
-            .replace("/", "")
-            .replace("\\", "")
-        }
+        desired_object = {"name": os.path.splitext(os.path.basename(dspf_file))[0]}
         rsx_file_content = combine_rsx_code(
             react_items,
             desired_object["name"],
@@ -503,6 +498,9 @@ def process_file_dspf(dspf_file, dspf_directory, react_directory):
     tsx = parse_dspf_2_tsx(dspf_file, tsx_file)
     if not tsx:
         print(f"\033[91m{dspf_file}\033[0m")
+    else:
+        relative_path = os.path.relpath(tsx_file, react_directory).replace(os.sep, "/")
+        tsx["module"] = f"./{os.path.splitext(relative_path)[0]}"
     return tsx
 
 
@@ -520,13 +518,14 @@ def export_react_router(dfhmsd, tsx_directory):
     dfhmsd = [value for value in dfhmsd if value is not None]
     try:
         router_file = os.path.join(tsx_directory, "dspfRoutes.tsx")
-        react_import = []
-        react_export = []
-        for item in dfhmsd:
-            react_export.append({"name": item["name"], "component": f'{item["name"]}'})
-            react_import.append(f'import {item["name"]} from "./{item["name"]}"')
-        output_str = json.dumps(react_export, separators=(",", ":"))
-        react_import = "\n".join(react_import)
+        imports = []
+        entries = []
+        for index, item in enumerate(dfhmsd):
+            alias = f"Screen{index}"
+            imports.append(f'import {alias} from {json.dumps(item["module"])};')
+            entries.append(f'  {{ name: {json.dumps(item["name"])}, component: {alias} }},')
+        react_import = "\n".join(imports)
+        routes = "\n".join(entries)
         react_code = f"""
 import {{ type ElementType }} from 'react';
 {react_import}
@@ -536,41 +535,18 @@ type DFPSRoutes = {{
   component: ElementType;
 }}[];
 
-const dfpsRoutes: DFPSRoutes = {output_str};
+const dspfRoutes: DFPSRoutes = [
+{routes}
+];
 
-export default dfpsRoutes;
+export default dspfRoutes;
 """
-        react_code = re.sub(r'"component":"([^"]+)"', r"component:\1", react_code)
-        react_code = re.sub(r'"name":"([^"]+)"', r'name:"\1"', react_code)
         with open(router_file, "w", encoding="utf8") as tsx_file:
             tsx_file.write(f"{react_code}")
     except Exception as ex:
         print(ex)
         return False
     return True
-
-
-def export_react_router_from_dir(tsx_directory):
-    """
-    Exports React Router file from an existing directory of React components.
-
-    Args:
-    - tsx_directory (str): Path to the directory containing React components.
-
-    Returns:
-    - bool: True if successful, False otherwise.
-    """
-    tsx_files = [f for f in os.listdir(tsx_directory) if f.endswith(".tsx")]
-    tsx_files = [
-        f.replace(tsx_directory, "")
-        .replace(".tsx", "")
-        .replace("/", "")
-        .replace("\\", "")
-        for f in tsx_files
-    ]
-    tsx_files = [s for s in tsx_files if not any(c.islower() for c in s)]
-    tsx_files = [{"name": f} for f in tsx_files]
-    return export_react_router(tsx_files, tsx_directory)
 
 
 def list_file_in_input_source(dspf_directory, react_directory):
@@ -583,22 +559,22 @@ def list_file_in_input_source(dspf_directory, react_directory):
     """
     dfhmsd_list = []
     if not os.path.exists(dspf_directory):
-        print(f"\033[91mBMS directory '{dspf_directory}' does not exist.\033[0m")
+        print(f"\033[91mDSPF directory '{dspf_directory}' does not exist.\033[0m")
         return
     if not os.path.exists(react_directory):
         os.makedirs(react_directory)
     dspf_files = []
     for root, dirs, files in os.walk(dspf_directory, followlinks=False):
         for file in files:
-            if file.endswith(".dspf"):
+            if file.lower().endswith(".dspf"):
                 dspf_files.append(os.path.join(root, file))
-    for dspf_file in dspf_files:
+    for dspf_file in sorted(dspf_files):
         dfhmsd_list.append(
             process_file_dspf(dspf_file, dspf_directory, react_directory)
         )
 
-    if export_react_router_from_dir(react_directory):
-        print(f"\033[92mExported router name: dspfRouter.tsx\033[0m{''}")
+    if export_react_router(dfhmsd_list, react_directory):
+        print("\033[92mExported screen catalog: dspfRoutes.tsx\033[0m")
     else:
         print(f"\033[91mUnable to export router name\033[0m{''}")
 

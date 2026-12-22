@@ -1,22 +1,4 @@
-"""
-bms2code
 
-This script converts BMS (Basic Mapping Support) files to Java code for a Spring project. 
-It involves the generation of Data Transfer Objects (DTOs), 
-models, repositories, services, service implementations, and REST API classes.
-
-The script performs the following tasks:
-- Generates Java variable declarations based on provided fields.
-- Creates Data Transfer Object (DTO) Java classes for responses.
-- Generates Data Transfer Object (DTO) Java classes.
-- Generates Java model classes.
-- Creates Spring repository interfaces.
-- Generates Spring service interfaces and implementation classes.
-- Creates Spring REST API classes.
-
-Author: KhangNV19
-Date: 2024-01-15
-"""
 import argparse
 import os
 
