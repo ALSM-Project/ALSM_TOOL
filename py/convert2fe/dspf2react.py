@@ -1,18 +1,4 @@
-"""
-dspf2react
 
-This script converts DSPF (Display File) definitions into React components. 
-It reads DSPF files, extracts information about the display file items, 
-and generates corresponding React component code.
-
-The conversion process includes extracting properties such as position, 
-type, length, name, and title from DSPF item definitions. 
-The extracted information is then used to generate React component code
-for input and output fields.
-
-Author: KhangNV19
-Date: 2024-1-15
-"""
 import argparse
 import os
 import re

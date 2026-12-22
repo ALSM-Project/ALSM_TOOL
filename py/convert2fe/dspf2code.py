@@ -1,25 +1,4 @@
-"""
-dspf2code
 
-This script processes DSPF (Display File) files and generates 
-    corresponding Java code for a Spring project. 
-It automates the creation of Data Transfer Objects (DTOs), models, repositories, services, 
-    service implementations, and REST API classes based on the fields defined in the DSPF files.
-
-The script performs the following tasks:
-- Parses DSPF files to extract map items.
-- Generates Java variable declarations for fields.
-- Creates Data Transfer Object (DTO) Java classes for input and response.
-- Generates Java model classes for entities.
-- Creates Spring repository interfaces for data access.
-- Generates Spring service interfaces and implementation classes.
-- Creates Spring REST API classes.
-
-
-Author: KhangNV19
-Date: 2024-01-15
-
-"""
 import argparse
 import os
 
