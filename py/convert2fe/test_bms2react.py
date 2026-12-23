@@ -1,12 +1,4 @@
-"""
-test_bms2react.py
 
-Unit tests for the BMS->React modernization logic, grounded in real CardDemo BMS
-content (the continuation-line example and function-key legend are taken verbatim
-from the real COSGN00.bms mapset), not fabricated fixtures.
-
-Run: python -m unittest test_bms2react -v
-"""
 import unittest
 
 from bms2react import (

@@ -1,38 +1,4 @@
-'''
-bms2react.py
 
-Converts CICS BMS mapsets (DFHMSD/DFHMDI/DFHMDF) into runnable React 19 +
-TypeScript screens that are a faithful, position-accurate replica of the
-original 3270 "green screen": every field keeps its exact BMS row/col/length
-and is placed on a CSS character grid sized to the map's own SIZE=(rows,cols),
-styled dark-terminal/monospace with the real 3270 COLOR mapped to a readable
-equivalent - not a restyled "modern form" that only approximates the content.
-
-Pipeline per BMS file:
-  1. extract_map_items()   - parse DFHMSD/DFHMDI/DFHMDF statements into flat dicts,
-                              correctly rejoining INITIAL text that continues onto a
-                              second physical line (BMS column-72/column-16 rule).
-  2. build_screen_model()  - classify every field (input / output / static label /
-                              skip), detect repeating field groups (e.g. CRDSEL1..7)
-                              as table rows, and pull out the function-key legend
-                              line (e.g. "ENTER=Sign-on  F3=Exit"). Every surviving
-                              field keeps its own row/col/length - there is no
-                              label/helper pairing or header/title extraction,
-                              because placing each field at its real position
-                              reproduces those relationships for free. This model
-                              is also written out as <MAP>.model.json for inspection.
-  3. build_component()     - renders the model into a single self-contained .tsx
-                              file: one CSS-grid canvas (sized to the map's real
-                              SIZE=(rows,cols)) holding every field positioned at
-                              its exact gridRow/gridColumn, a repeating-group table
-                              where detected, a conditional ERRMSG/INFOMSG region,
-                              and a window keydown handler wired to the real
-                              function keys (Enter/F3/F4/F5/F7/F8/F12/...).
-
-Author: KhangNV19 (original), extended 2026 to follow the BMS->React modernization
-spec (intermediate model, real field classification, position-accurate terminal
-replica, repeating-group tables, PF-key wiring, ERRMSG/INFOMSG alerts).
-'''
 import argparse
 import os
 import re

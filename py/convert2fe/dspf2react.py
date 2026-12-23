@@ -1,18 +1,4 @@
-"""
-dspf2react
 
-This script converts DSPF (Display File) definitions into React components. 
-It reads DSPF files, extracts information about the display file items, 
-and generates corresponding React component code.
-
-The conversion process includes extracting properties such as position, 
-type, length, name, and title from DSPF item definitions. 
-The extracted information is then used to generate React component code
-for input and output fields.
-
-Author: KhangNV19
-Date: 2024-1-15
-"""
 import argparse
 import os
 import re
@@ -153,6 +139,140 @@ def extract_property(current_item):
     return data
 
 
+def is_comment_line(line):
+    """DDS comment: an asterisk in column 7 (or a blank line)."""
+    return not line.strip() or (len(line) > 6 and line[6] == "*")
+
+
+def read_screen_size(file_path):
+    """
+    Rows and columns of the display from DSPSIZ(rows cols *DSn). A file may declare more than one size
+    (one per indicator); the grid has to hold the largest. Without DSPSIZ the screen is 24 x 80.
+    """
+    rows, cols = 24, 80
+    found = False
+    with codecs.open(file_path, "r", encoding="utf-8") as file:
+        for line in file:
+            if is_comment_line(line):
+                continue
+            match = re.search(r"DSPSIZ\(\s*(\d+)\s+(\d+)", line)
+            if match:
+                if not found:
+                    rows, cols = 0, 0
+                found = True
+                rows = max(rows, int(match.group(1)))
+                cols = max(cols, int(match.group(2)))
+    return rows, cols
+
+
+def _dds_columns(line):
+    """Split one DDS source line into its fixed columns (name 19-28, length 30-34, usage 38, line 39-41, position 42-44, keywords 45+)."""
+    line = line.rstrip("\r\n").ljust(44)
+    return {
+        "kind": line[16].strip(),
+        "name": line[18:28].strip(),
+        "length": line[29:34].strip(),
+        "usage": line[37].strip(),
+        "row": line[38:41].strip(),
+        "col": line[41:44].strip(),
+        "keywords": line[44:].rstrip(),
+        "prefix_blank": not line[6:44].strip(),
+    }
+
+
+def parse_dds_items(file_path):
+    """
+    Reads the DDS by column. Every item carries the record format it belongs to ("record"); the records of a
+    subfile (SFL) are put with their control record (SFLCTL) because the program shows them together.
+    Returns [] when the file has no record format, so the caller can fall back to the older reader.
+    """
+    items = []
+    records = []
+    sfl_control = {}
+    current_record = None
+    current = None  # the element that keyword-only lines belong to
+    pending = None  # (element, text so far) while a keyword continues on the next line
+    with codecs.open(file_path, "r", encoding="utf-8") as file:
+        for raw in file:
+            if is_comment_line(raw) or len(raw) < 6 or raw[5] != "A":
+                continue
+            cols = _dds_columns(raw)
+            if pending is not None and cols["prefix_blank"] and cols["keywords"].strip():
+                element, text = pending
+                text = text.rstrip()
+                text = text[:-1] + (cols["keywords"].lstrip() if text.endswith("+") else cols["keywords"])
+                pending = (element, text) if text.rstrip().endswith(("+", "-")) else None
+                element["keywords"] = text
+                continue
+            pending = None
+            has_position = cols["row"].isdigit() and cols["col"].isdigit()
+            if cols["kind"] == "R":
+                current_record = cols["name"]
+                records.append(current_record)
+                current = {"keywords": cols["keywords"]}
+                current["record"] = current_record
+                current["is_record"] = True
+            elif cols["kind"] in ("H", "K", "O"):
+                current = None
+            elif cols["name"] and cols["usage"] != "H" or (cols["name"] and has_position):
+                current = {
+                    "record": current_record,
+                    "name": cols["name"],
+                    "type": cols["usage"] or None,
+                    "length": cols["length"] if cols["length"].isdigit() else None,
+                    "pos": [cols["row"], cols["col"]] if has_position else None,
+                    "title": None,
+                    "keywords": cols["keywords"],
+                }
+                items.append(current)
+            elif has_position:
+                current = {
+                    "record": current_record,
+                    "pos": [cols["row"], cols["col"]],
+                    "title": None,
+                    "keywords": cols["keywords"],
+                    "constant": True,
+                }
+                items.append(current)
+            elif current is not None and cols["keywords"].strip():
+                current["keywords"] = current["keywords"] + "\n" + cols["keywords"]
+                continue
+            else:
+                continue
+            if current is not None and cols["keywords"].rstrip().endswith(("+", "-")):
+                pending = (current, current["keywords"])
+            if current is not None and current.get("is_record"):
+                match = re.search(r"SFLCTL\(\s*([A-Za-z0-9_$#@]+)\s*\)", cols["keywords"])
+                if match:
+                    sfl_control[match.group(1).upper()] = current_record
+    if not records:
+        return []
+    for item in items:
+        record = item.get("record")
+        if record and record.upper() in sfl_control:
+            item["record"] = sfl_control[record.upper()]
+    # A record that only holds the function key / message lines (rows 21-24, constants and output fields) and
+    # follows a subfile control record is written together with it (OVERLAY), so it belongs on the same screen.
+    controls = set(sfl_control.values())
+    for index, name in enumerate(records):
+        if index == 0 or records[index - 1] not in controls:
+            continue
+        mine = [i for i in items if i.get("record") == name]
+        if mine and all(
+            i.get("pos") and int(i["pos"][0]) >= 21 and (not i.get("name") or i.get("type") in (None, "O"))
+            for i in mine
+        ):
+            for item in mine:
+                item["record"] = records[index - 1]
+    for item in items:
+        if item.pop("constant", False):
+            match = re.match(r"\s*'((?:[^']|'')*)'", item["keywords"].split("\n")[0])
+            if match:
+                item["title"] = match.group(1).replace("''", "'")
+        item.pop("keywords", None)
+    return [item for item in items if item.get("pos") or item.get("name")]
+
+
 def extract_map_items(file_path):
     """
     Reads a DSPF file and extracts a list of DSPF item properties.
@@ -163,6 +283,9 @@ def extract_map_items(file_path):
     Returns:
     - list: List of dictionaries containing DSPF item properties.
     """
+    parsed = parse_dds_items(file_path)
+    if parsed:
+        return parsed
     map_items = []
     # codecs.open("myfile.txt","r",encoding='utf-8')
     with codecs.open(file_path, "r", encoding="utf-8") as file:
@@ -170,6 +293,11 @@ def extract_map_items(file_path):
         new_item = ""
         # while True:
         for index, line in enumerate(file):
+            # A comment line (an asterisk in column 7) is never a field or a constant. IBM i tools write
+            # lines such as "A*%%TS  SD  20161201  100328  USER ..." whose numbers used to be read as a
+            # row and a column.
+            if is_comment_line(line):
+                continue
             pattern = re.compile(r"A\*{0,1}\s+.{2,}\s{1}\d+\s+\d+.*")
             result = pattern.search(line)
             if result:
@@ -206,6 +334,7 @@ def convert_dspf_item(define_data):
     try:
         react_code = ""
         tag = "input" if (define_data.get("type") in ["I", "B"]) else "label"
+        record_attr = f' record="{define_data["record"]}"' if define_data.get("record") else ""
         col = int(define_data["pos"][1])
         row = int(define_data["pos"][0])
         tsx_id = (
@@ -239,9 +368,12 @@ def convert_dspf_item(define_data):
             )
         )
 
+        if tag == "label" and not str(initial_output).strip():
+            # Nothing to show: a keyword such as WINDOW(4 25 18 42) was read as a row and a column.
+            return ""
         if tag == "label":
             react_code = f"""
-        <GridItem col={{{col}}} row={{{row}}}>
+        <GridItem col={{{col}}} row={{{row}}}{record_attr}>
             <label {tsx_id}>
                 {initial_output}
             </label>
@@ -254,7 +386,7 @@ def convert_dspf_item(define_data):
                 on_change_function = "onChange={handleInputChange}"
                 on_keydown_function = "onKeyDown={handleSubmit}"
             react_code = f"""
-        <GridItem col={{{col}}} row={{{row}}}>
+        <GridItem col={{{col}}} row={{{row}}}{record_attr}>
             <Input {max_length} {tsx_id} {name} {initial} {on_change_function} {on_keydown_function}/>
         </GridItem>
             """
@@ -405,7 +537,7 @@ def convert_react_items(map_items):
     return react_items
 
 
-def combine_rsx_code(react_items, component_name, component_data):
+def combine_rsx_code(react_items, component_name, component_data, screen_size=(24, 80)):
     """
     Combines React component code into a complete React component file.
 
@@ -429,8 +561,8 @@ def combine_rsx_code(react_items, component_name, component_data):
     if has_input_elements:
         react_imports.append("type ComponentPropsWithoutRef")
     grid_item = """
-function GridItem({ col, row, children }: { col: number; row: number; children: ReactNode }) {
-  return <div style={{ gridColumnStart: col, gridRowStart: row, whiteSpace: 'pre' }}>{children}</div>;
+function GridItem({ col, row, record, children }: { col: number; row: number; record?: string; children: ReactNode }) {
+  return <div data-record={record} style={{ gridColumnStart: col, gridRowStart: row, whiteSpace: 'pre' }}>{children}</div>;
 }
 """ if items else ""
     input_component = """
@@ -453,7 +585,7 @@ export default function DspfScreen() {{
 {component_data}
   return (
     <section className="overflow-x-auto" aria-label={{{title}}}>
-      <div style={{{{ display: 'grid', gridTemplateColumns: 'repeat(80, 0.75rem)', gridAutoColumns: '0.75rem', gridAutoRows: '1.75rem', width: 'max-content' }}}}>
+      <div style={{{{ display: 'grid', gridTemplateColumns: 'repeat({screen_size[1]}, 0.75rem)', gridTemplateRows: 'repeat({screen_size[0]}, 1.75rem)', gridAutoColumns: '0.75rem', gridAutoRows: '1.75rem', width: 'max-content' }}}}>
         {items}
       </div>
       {submit_error}
@@ -483,6 +615,7 @@ def parse_dspf_2_tsx(dspf_file, tsx_file):
             react_items,
             desired_object["name"],
             extract_type_data(map_items, desired_object["name"]),
+            read_screen_size(dspf_file),
         )
         with codecs.open(f"{tsx_file}", "w", encoding="utf-8") as file:
             file.write(f"{rsx_file_content}")

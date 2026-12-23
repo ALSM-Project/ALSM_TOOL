@@ -1,17 +1,4 @@
-"""
-convert.py
 
-CLI wrapper - Tự động detect BMS/DSPF và chạy script chuyển đổi phù hợp.
-
-Usage:
-  # React only:
-  python convert.py --input ./my_bms_folder --output ./output
-
-  # React + Java Spring:
-  python convert.py --input ./my_bms_folder --output ./output --spring ./spring_project --package com.example
-
-Author: CICS2React
-"""
 import argparse
 import subprocess
 import sys

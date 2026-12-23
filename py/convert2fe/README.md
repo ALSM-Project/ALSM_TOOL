@@ -57,7 +57,7 @@ python dspf2code.py -dspf <path_to_DSPF_folder> -react <path_to_React_folder> -s
 ### dspf2react.py
 
 ```bash
-python dspf2react.py -bms <path_to_DSPF_folder> -react <path_to_React_folder> 
+python dspf2react.py -dspf <path_to_DSPF_folder> -react <path_to_React_folder> 
 ```
 - **path_to_DSPF_folder** Path to the DSPF folder. Converts DSPF files to React code.
 - **path_to_React_folder** Path to the React folder. Converts DSPF files to React code only.
