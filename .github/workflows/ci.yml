@@ -42,12 +42,12 @@ jobs:
         working-directory: py/convert2fe
         run: python -m unittest discover -v
       - name: Package verified converter
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         run: |
           git archive --format=tar.gz --output=converter-source.tar.gz HEAD
           sha256sum converter-source.tar.gz > converter-source.tar.gz.sha256
       - name: Upload verified converter artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         uses: actions/upload-artifact@v4
         with:
           name: alsm-screen-converter-${{ github.sha }}
